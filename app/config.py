@@ -61,6 +61,18 @@ class Settings:
     def pdfs_dir(self) -> Path:
         return self.work_dir / "pdfs"
 
+    @property
+    def docs_dir(self) -> Path:
+        return self.work_dir / "docs"
+
+    @property
+    def tmp_dir(self) -> Path:
+        return self.work_dir / "tmp"
+
+    @property
+    def db_path(self) -> Path:
+        return self.work_dir / "files.db"
+
     def validate(self) -> None:
         if self.api_token and len(self.api_token) < 16:
             raise RuntimeError("API_TOKEN di .env terlalu pendek (minimal 16 karakter). Kosongkan untuk mematikan autentikasi.")
@@ -70,13 +82,14 @@ class Settings:
             raise RuntimeError("ROUTER_API_KEY di .env kosong.")
 
     def prepare_dirs(self) -> None:
-        """Siapkan folder kerja dan arahkan file sementara Python ke disk, bukan /tmp."""
+        """Siapkan folder kerja permanen/sementara dan arahkan file sementara Python ke disk, bukan /tmp."""
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.pdfs_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.work_dir / "tmp"
-        tmp.mkdir(parents=True, exist_ok=True)
-        tempfile.tempdir = str(tmp)
-        os.environ["TMPDIR"] = str(tmp)
+        (self.docs_dir / "excel").mkdir(parents=True, exist_ok=True)
+        (self.docs_dir / "word").mkdir(parents=True, exist_ok=True)
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        tempfile.tempdir = str(self.tmp_dir)
+        os.environ["TMPDIR"] = str(self.tmp_dir)
 
 
 settings = Settings()

@@ -1,9 +1,17 @@
-"""Registry preset ekstraksi terstruktur berbasis prompts.py dan parse.py."""
-from dataclasses import dataclass
-from typing import Callable
+"""Registry preset OCR yang sinkron dengan prompts.py & parse.py (2 tabel: Joint Strip & Mesin MILL)."""
+from dataclasses import dataclass, field
 
-from .parse import build_dual_result
-from .prompts import JOINT_HEADERS, MILL_HEADERS, PRESET_LABELS, normalize_preset, preset_batch_prompt
+from .prompts import JOINT_HEADERS, MILL_HEADERS, PRESET_LABELS
+
+DUAL_PRESET_SYSTEM = (
+    "Kamu adalah mesin ekstraksi data manufaktur presisi tinggi untuk laporan produksi pipa "
+    "(tulisan tangan dan cetakan formulir). Baca seluruh halaman secara serentak dan kembalikan "
+    "HANYA objek JSON valid sesuai skema yang diminta tanpa teks pembuka, penutup, atau markdown."
+)
+
+PRESET_ALIASES = {
+    "sambung_strip_k1_k9": "joint_strip_mesin_mill",
+}
 
 
 @dataclass(frozen=True)
@@ -12,59 +20,42 @@ class PresetSpec:
     label: str
     description: str
     ready: bool
-    columns: list[str]
-    headers: dict[str, list[str]] | None = None
-    user_prompt_fn: Callable[[int], str] | None = None
-    parse_fn: Callable[[str, int], tuple[dict, list[str]]] | None = None
+    dual_table: bool = False
+    columns: list[str] = field(default_factory=list)
+    mill_columns: list[str] = field(default_factory=list)
+    system_prompt: str = ""
 
-
-def _dual_user_prompt(total_pages: int) -> str:
-    return preset_batch_prompt("joint_strip_mesin_mill", total_pages)
-
-
-DUAL_PRESET = PresetSpec(
-    id="joint_strip_mesin_mill",
-    label=PRESET_LABELS["joint_strip_mesin_mill"],
-    description="Ekstrak 2 tabel sekaligus: Joint Strip (11 kolom) dan Mesin MILL (22 kolom) lintas halaman.",
-    ready=True,
-    columns=list(JOINT_HEADERS),
-    headers={"jointstrip": list(JOINT_HEADERS), "mesin_mill": list(MILL_HEADERS)},
-    user_prompt_fn=_dual_user_prompt,
-    parse_fn=build_dual_result,
-)
 
 PRESETS: dict[str, PresetSpec] = {
+    "joint_strip_mesin_mill": PresetSpec(
+        id="joint_strip_mesin_mill",
+        label=PRESET_LABELS["joint_strip_mesin_mill"],
+        description="Ekstrak 2 tabel sekaligus: Joint Strip (11 kolom) dan Mesin MILL (22 kolom) lintas halaman.",
+        ready=True,
+        dual_table=True,
+        columns=list(JOINT_HEADERS),
+        mill_columns=list(MILL_HEADERS),
+        system_prompt=DUAL_PRESET_SYSTEM,
+    ),
+    "slitter": PresetSpec(
+        id="slitter",
+        label="Slitter",
+        description="Slot preset Slitter (belum aktif, menunggu pemetaan kolom).",
+        ready=False,
+    ),
     "general": PresetSpec(
         id="general",
         label=PRESET_LABELS["general"],
         description="Salin seluruh teks dan tabel markdown apa adanya tanpa template khusus.",
         ready=True,
-        columns=[],
-    ),
-    "joint_strip_mesin_mill": DUAL_PRESET,
-    "produksi_k1_k9": PresetSpec(
-        id="produksi_k1_k9",
-        label="Dept. Tubing — Laporan Produksi (Mill K1–K9)",
-        description="Slot preset Laporan Produksi Mill 501–509 (belum aktif, menunggu pemetaan kolom).",
-        ready=False,
-        columns=[],
-    ),
-    "slitter_501_502": PresetSpec(
-        id="slitter_501_502",
-        label="Dept. Tubing — Slitter 501 & 502",
-        description="Slot preset Mesin Slitter 501 & 502 (belum aktif, menunggu pemetaan kolom).",
-        ready=False,
-        columns=[],
     ),
 }
 
 
 def get_preset(preset_id: str) -> PresetSpec | None:
-    if preset_id in PRESETS:
-        return PRESETS[preset_id]
-    if normalize_preset(preset_id) == "joint_strip_mesin_mill":
-        return DUAL_PRESET
-    return None
+    key = (preset_id or "").strip().lower()
+    key = PRESET_ALIASES.get(key, key)
+    return PRESETS.get(key)
 
 
 def list_presets() -> list[dict]:
@@ -74,8 +65,9 @@ def list_presets() -> list[dict]:
             "label": p.label,
             "description": p.description,
             "ready": p.ready,
+            "dual_table": p.dual_table,
             "columns": p.columns,
-            **({"headers": p.headers} if p.headers else {}),
+            "mill_columns": p.mill_columns,
         }
         for p in PRESETS.values()
     ]

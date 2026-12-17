@@ -81,8 +81,8 @@ def preset_batch_prompt(preset: str, total_pages: int) -> str:
 
     return f"""Kamu menerima {total_pages} halaman scan laporan produksi pipa (tulisan tangan dan cetakan formulir) dalam satu bundel.
 Tugasmu adalah mengekstrak data ke dalam DUA tabel JSON sekaligus:
-1) `jointstrip` (dari formulir Laporan Sambung Strip / Joint Strip)
-2) `mesin_mill` (dari formulir Laporan Harian / Technical Data Mesin MILL)
+1) `jointstrip` (dari formulir Laporan Pemakaian dan Sambung Strip / PDT/PP/03)
+2) `mesin_mill` (dari formulir Laporan Technical Data Mesin MILL / PDT/PP/13)
 
 Kembalikan HANYA objek JSON valid (tanpa teks pembuka/penutup) dengan struktur persis berikut:
 {{
@@ -97,7 +97,7 @@ Kembalikan HANYA objek JSON valid (tanpa teks pembuka/penutup) dengan struktur p
       "ampere": "",
       "speed": "",
       "jenis_bahan": "",
-      "posisi_strip": "",
+      "posisi_strip": "TEMPEL",
       "nama_operator": ""
     }}
   ],
@@ -122,7 +122,7 @@ Kembalikan HANYA objek JSON valid (tanpa teks pembuka/penutup) dengan struktur p
       "p_current_pct": "",
       "e_phase_voltase": "",
       "speed_mill": "",
-      "hasil_uji_pipa": "",
+      "hasil_uji_pipa": "OK",
       "impeder_waterflow": "",
       "temperature_sigma": ""
     }}
@@ -132,31 +132,39 @@ Kembalikan HANYA objek JSON valid (tanpa teks pembuka/penutup) dengan struktur p
 
 ATURAN KETAT EKSTRAKSI & NORMALISASI:
 1. Kode Mesin (`mesin`):
-   - Selalu tulis dalam format `K1` sampai `K9` (contoh: `501` -> `K1`, `502` -> `K2`, ..., `509` -> `K9`, `Mill 4` / `M4` / `04` -> `K4`).
+   - Selalu tulis dalam format `K1` sampai `K9` (contoh: `501` -> `K1`, `502` -> `K2`, ..., `509` -> `K9`, `Mill 4` / `M4` / `04` -> `K4`; `K3`/`503` sudah tidak beroperasi).
    - JANGAN menggabungkan kata `Mill` dengan `K` (jangan tulis `Mill K4`, cukup `K4`).
-2. Kolom `pa` pada `mesin_mill`:
-   - SELALU isi string kosong `""`. Jangan isi apa pun di kolom `pa`.
+2. Kolom `pa` (`mesin_mill`) & `nama_operator` (`jointstrip`):
+   - Keduanya SELALU isi string kosong `""` untuk saat ini.
 3. Format Tanggal (`tanggal`):
-   - Untuk `jointstrip`, gunakan format `DD/MM/YYYY` (contoh: `14/12/2026`). Jika tanggal hanya tertulis sekali di header formulir, terapkan ke semua baris pada halaman/shift tersebut.
+   - `jointstrip`: gunakan format `DD/MM/YYYY` (contoh: `21/10/2026`).
+   - `mesin_mill`: gunakan format `dd-mmm` singkatan bulan Indonesia 3 huruf (`Jan`, `Feb`, `Mar`, `Apr`, `Mei`, `Jun`, `Jul`, `Agu`, `Sep`, `Okt`, `Nov`, `Des`; contoh: `31-Okt`, `05-Mar`, `10-Agu`).
+   - Jika tanggal hanya tertulis sekali di header formulir, terapkan ke semua baris pada halaman/shift tersebut.
 4. Format Shift (`shift`):
-   - Tulis angka saja: `1`, `2`, atau `3`.
-5. Angka Desimal & Pengukuran:
-   - Gunakan titik `.` sebagai pemisah desimal (contoh: `1,6` -> `1.6`, `19,1` -> `19.1`).
-   - `no_coil_pisau`: gabungkan nomor coil dan nomor pisau dengan tanda hubung, misal `A12345 - 1` (jika tidak ada nomor pisau, tulis nomor coil saja).
-   - `jam_cek`: format `HH:MM` (contoh: `08.30` -> `08:30`).
-6. Tanda Pengulangan (`"` / `''` / `sda`):
+   - Tulis angka saja: `1`, `2`, atau `3` (konversi Romawi `I`/`II`/`III` yang dilingkari).
+5. Angka Desimal, Jam & No. Coil:
+   - Semua angka desimal gunakan koma `,` (contoh: `1.6` -> `1,6`, `3.96` -> `3,96`), KECUALI `jam_cek` gunakan titik `HH.MM` (contoh: `12:50` -> `12.50`, `14:00` -> `14.00`).
+   - `no_coil_pisau`: gabungkan nomor coil/batch (cadangan: `NO BATCH` di WHS/MM/95) dan kode pisau TANPA spasi atau tanda hubung (`5240025` + `I 04` -> `5240025I04`; tulisan tangan `701` setelah batch bisa berarti `I01`, dan huruf kapital penyisip diwariskan ke baris bawahnya). KECUALI huruf `E`, wajib beri 1 spasi sebelum angka varian (contoh: `201283E 16`, bukan `201283E16`).
+6. Tanda Pengulangan (`"` / `''` / `sda`) & Baris Yang Diabaikan:
+   - Abaikan baris `STANDART`/`STANDARD`, subtotal, dan `TOTAL`.
    - Jika baris tulisan tangan memakai tanda petik ulang (`"` atau `sda`), salin nilai dari baris tepat di atasnya.
+   - Untuk `ampere` dan `speed`: jika sel di baris tersebut kosong, isi `""` (jangan menyalin dari baris atas).
 7. Validasi Lintas Halaman:
-   - Jika halaman 1 adalah form Joint Strip dan halaman 2 adalah form Mesin MILL (atau sebaliknya) untuk shift & tanggal yang sama, pastikan `tanggal`, `shift`, dan `mesin` (`K1`..`K9`) konsisten, serta cocokan `jenis_bahan` dengan `spec_material` dan `tebal_pisau` dengan `t_mm` bila salah satu halaman lebih jelas terbaca.
+   - Tarik data pendukung dari form lain (WHS/MM/95, PDT/PP/03, PDT/PP/13) HANYA jika `mesin`, `shift`, dan `tanggal` cocok.
+   - `jenis_bahan` (`jointstrip`): P1 dari `SPEC. MATERIAL` (PDT/PP/13), P2 dari `JENIS BAHAN` (WHS/MM/95).
+   - Cocokkan juga `tebal_pisau` dengan `t_mm` bila salah satu halaman lebih jelas terbaca.
 8. Jika salah satu jenis formulir tidak ada di bundel PDF ini, biarkan array-nya kosong `[]`. Jangan mengarang baris data.
-9. Aturan Khusus Field `mesin_mill` (JANGAN ubah aturan `jointstrip`):
-   - `tanggal`: khusus `mesin_mill`, gunakan format `dd-mmm` singkatan bulan Indonesia 3 huruf (contoh: `31-10-2026` -> `31-Okt`, `05/03/2026` -> `05-Mar`, `10/08/2026` -> `10-Agu`).
-   - `t_mm`: wajib ambil dari baris `THICKNESS` di header `PDT/PP/13` (cadangan: nilai tebal di `DIMENSI PIPA` / Bon Bahan Baku), isi ke SEMUA baris.
+9. Aturan Khusus Field `jointstrip` & `mesin_mill`:
+   - `tebal_pisau` (`jointstrip`): wajib ambil sub-kolom `AKHIR` di bawah `TEBAL (mm)` (bukan `AWAL`). Nilainya < 10.
+   - `posisi_strip` (`jointstrip`): selalu isi `"TEMPEL"` (abaikan tanda `--` di formulir).
+   - `t_mm` (`mesin_mill`): wajib ambil dari baris `THICKNESS` di header PDT/PP/13 (cadangan: `DIMENSI PIPA` / WHS/MM/95), isi ke SEMUA baris.
    - `impeder_case_mm`, `core_mm`, `holder_remove`:
      - Salin lengkap ukuran 2 atau 3 dimensi dengan format `275 x 125 x 250` (tanpa `Ø`/`mm`).
      - `ME` selalu ditaruh di `holder_remove` (jika tertulis di `CORE`, pindahkan ke `holder_remove` dan kosongkan `core_mm`).
      - Jika di `holder_remove` ada `ME` sekaligus ukuran ber-`x`, buang `ME` dan simpan ukuran ber-`x`-nya saja.
      - Buang awalan `IMP` jika `holder_remove` tidak memakai `ME`, ATAU jika `impeder_case_mm` sudah mengandung ukuran ber-`x` (contoh: `IMP 275 x 125 x 250 | ME 3 | kosong` -> `275 x 125 x 250 | kosong | ME 3`).
      - Pertahankan `IMP` hanya jika `holder_remove` memakai `ME` dan `impeder_case_mm` tidak mengandung `x` (contoh: `IMP 34 | ME 3 | kosong` -> `IMP 34 | kosong | ME 3`).
-   - `id_work_coil_mm`: wajib baca label `ID WORK COIL (mm)` atau `Work Coil` di `PDT/PP/13` (jika tertulis rasio `70/35`, ambil `70`), isi ke SEMUA baris.
-   - `impeder_waterflow`: tulis ANGKA SAJA tanpa satuan `L/mnt`, `L/min`, atau `lpm` (contoh: `12,5`)."""
+   - `id_work_coil_mm`: wajib baca label `ID WORK COIL (mm)` atau `Work Coil` di PDT/PP/13 (jika rasio `70/35`, ambil `70`), isi ke SEMUA baris.
+   - `p_current_pct` vs `e_phase_voltase`: PERHATIAN urutan terbalik! Pada cetakan PDT/PP/13 kolom ke-1 adalah `Voltase` dan kolom ke-2 adalah `Current`. Di JSON, isi `p_current_pct` dengan `Current` dan `e_phase_voltase` dengan `Voltase` (angka saja tanpa `%`).
+   - `hasil_uji_pipa`: selalu isi `"OK"`.
+   - `impeder_waterflow`: angka saja tanpa satuan `L/mnt`, `L/min`, atau `lpm` (contoh: `12,5`)."""

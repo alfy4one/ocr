@@ -5,9 +5,7 @@ from .prompts import JOINT_HEADERS, MILL_HEADERS
 
 _SEP_CELL = re.compile(r"^:?-{2,}:?$")
 _DITTO_TOKENS = {'"', "''", "“", "”", "〃", "sda", "sda.", "idem"}
-_ME_RE = re.compile(r"\bME(?:\s*[-]?\s*\d+)?\b", re.IGNORECASE)
-_X_EXPR_RE = re.compile(r"\d+(?:[.,]\d+)?(?:\s*[xX×*]\s*\d+(?:[.,]\d+)?)+")
-_IMP_RE = re.compile(r"\bIMP\b\.?\s*", re.IGNORECASE)
+_EMPTY_TOKENS = {"", "-", "--", "—", "null", "none", "n/a"}
 
 BULAN_ID = {
     1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr",
@@ -16,6 +14,10 @@ BULAN_ID = {
 }
 _BULAN_REV = {v.lower(): k for k, v in BULAN_ID.items()}
 _BULAN_REV.update({"agt": 8, "aug": 8, "may": 5, "oct": 10, "dec": 12})
+
+_ME_RE = re.compile(r"\bME(?:\s*[-]?\s*\d+)?\b", re.IGNORECASE)
+_X_EXPR_RE = re.compile(r"\d+(?:[.,]\d+)?(?:\s*[xX×*]\s*\d+(?:[.,]\d+)?)+")
+_IMP_RE = re.compile(r"\bIMP\b\.?\s*", re.IGNORECASE)
 
 
 def clean_cell(text: str) -> str:
@@ -112,11 +114,7 @@ def norm_shift(val: str) -> str:
         return ""
     s = re.sub(r"^(?:SHIFT|SHF|S)\s*[-_:]?\s*", "", s)
     roman = {"I": "1", "II": "2", "III": "3"}
-    if s in roman:
-        return roman[s]
-    if s in ("1", "2", "3"):
-        return s
-    return s
+    return roman.get(s, s)
 
 
 def norm_date(val: str) -> str:
@@ -133,7 +131,7 @@ def norm_date(val: str) -> str:
 
 
 def norm_date_mill(val: str) -> str:
-    """Khusus mesin_mill: format dd-mmm singkatan bulan Indonesia (contoh: 31-Okt)."""
+    """Format dd-mmm Indonesia khusus mesin_mill (contoh: 31-Okt)."""
     s = clean_cell(val)
     if not s:
         return ""
@@ -155,28 +153,53 @@ def norm_date_mill(val: str) -> str:
     return s
 
 
-def norm_decimal(val: str) -> str:
-    s = clean_cell(val)
-    if not s:
+def norm_coil_pisau(val: str) -> str:
+    """Gabung no coil + pisau tanpa spasi/strip, KECUALI huruf E wajib 1 spasi (201283E 16)."""
+    s = re.sub(r"\s+", " ", clean_cell(val)).upper()
+    if s.lower() in _EMPTY_TOKENS:
         return ""
-    s_num = re.sub(r"(?<=\d),(?=\d)", ".", s)
-    m = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*(?:MM|M/MIN|%)?", s_num, re.IGNORECASE)
+    m = re.match(r"^([A-Z0-9]+?)[\s\-]*([A-Z])[\s\-]*(\d{1,3})$", s)
     if m:
-        return m.group(1)
-    return s_num
+        coil, letter, variant = m.group(1), m.group(2), m.group(3)
+        return f"{coil}E {variant}" if letter == "E" else f"{coil}{letter}{variant}"
+    compact = re.sub(r"[\s\-]+", "", s)
+    return re.sub(r"E(\d+)$", r"E \1", compact)
+
+
+def norm_decimal(val: str) -> str:
+    """Seragamkan desimal ke koma (,) dan buang satuan umum."""
+    s = clean_cell(val)
+    if s.lower() in _EMPTY_TOKENS:
+        return ""
+    s_num = re.sub(r"(?<=\d)\.(?=\d)", ",", s)
+    m = re.fullmatch(r"([+-]?\d+(?:,\d+)?)\s*(?:MM|M/MIN|L/MNT|L/MIN|LPM|%|°C)?", s_num, re.IGNORECASE)
+    return m.group(1) if m else s_num
 
 
 def norm_number_only(val: str) -> str:
-    """Ambil angka saja (buang satuan seperti L/mnt, mm, rasio /35, dll.) dengan koma desimal."""
+    """Ambil angka pertama saja (mis. '70/35' -> '70', '12.5 L/mnt' -> '12,5')."""
     s = clean_cell(val)
-    if not s:
+    if s.lower() in _EMPTY_TOKENS:
         return ""
     m = re.search(r"[+-]?\d+(?:[.,]\d+)?", s)
     return m.group(0).replace(".", ",") if m else s
 
 
+def norm_time(val: str) -> str:
+    """Format jam HH.MM (titik, bukan titik dua)."""
+    s = clean_cell(val)
+    if s.lower() in _EMPTY_TOKENS:
+        return ""
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{1,2})", s)
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return f"{hh:02d}.{mm:02d}"
+    return s
+
+
 def norm_dimension(val: str, keep_imp: bool = False) -> str:
-    """Rapikan ukuran 2 atau 3 dimensi jadi format '275 x 125 x 250'."""
+    """Format dimensi 2/3 sisi ('275 x 125 x 250'); buang Ø, mm, dan IMP kecuali keep_imp=True."""
     s = clean_cell(val)
     if not s:
         return ""
@@ -192,6 +215,7 @@ def norm_dimension(val: str, keep_imp: bool = False) -> str:
 
 
 def split_case_core_holder(case_raw: str, core_raw: str, holder_raw: str = "") -> tuple[str, str, str]:
+    """Pisahkan CASE, CORE, HOLDER REMOVE dengan aturan IMP/ME/X."""
     case_s, core_s, holder_s = clean_cell(case_raw), clean_cell(core_raw), clean_cell(holder_raw)
 
     if ";" in case_s:
@@ -200,12 +224,10 @@ def split_case_core_holder(case_raw: str, core_raw: str, holder_raw: str = "") -
             case_s = left.strip()
             holder_s = f"{holder_s} {right}".strip() if holder_s else right.strip()
 
-    # ME selalu di holder -> pindahkan dari core ke holder
     if core_s and _ME_RE.search(core_s):
         holder_s = f"{holder_s} {core_s}".strip() if holder_s else core_s
         core_s = ""
 
-    # Di holder: jika ada ME sekaligus X, buang ME dan utamakan X
     holder_has_me = bool(_ME_RE.search(holder_s))
     holder_x = _X_EXPR_RE.findall(holder_s)
     if holder_has_me and holder_x:
@@ -215,24 +237,10 @@ def split_case_core_holder(case_raw: str, core_raw: str, holder_raw: str = "") -
     else:
         holder_out = norm_dimension(holder_s, keep_imp=False) if holder_s else ""
 
-    # Di case: pertahankan IMP hanya jika holder masih pakai ME dan case tidak mengandung X
     keep_imp = bool(_ME_RE.search(holder_out)) and not bool(_X_EXPR_RE.search(case_s))
     case_out = norm_dimension(case_s, keep_imp=keep_imp)
     core_out = norm_dimension(core_s, keep_imp=False) if core_s else ""
-
     return case_out, core_out, holder_out
-
-
-def norm_time(val: str) -> str:
-    s = clean_cell(val)
-    if not s:
-        return ""
-    m = re.fullmatch(r"(\d{1,2})[:.](\d{1,2})", s)
-    if m:
-        hh, mm = int(m.group(1)), int(m.group(2))
-        if 0 <= hh <= 23 and 0 <= mm <= 59:
-            return f"{hh:02d}:{mm:02d}"
-    return s
 
 
 def _is_ditto(val: str) -> bool:
@@ -240,7 +248,7 @@ def _is_ditto(val: str) -> bool:
 
 
 def _extract_json_object(raw_text: str) -> dict:
-    txt = (raw_text or "").strip()
+    txt = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S).strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, re.DOTALL | re.IGNORECASE)
     if fence:
         txt = fence.group(1)
@@ -291,7 +299,7 @@ _MILL_KEYS = [
     ("spec_material", ["spec_material", "spec material", "material", "jenis_bahan"]),
     ("jam_cek", ["jam_cek", "jam cek", "jam"]),
     ("p_current_pct", ["p_current_pct", "p current(%)", "p_current"]),
-    ("e_phase_voltase", ["e_phase_voltase", "e phase((%)voltase", "e_phase"]),
+    ("e_phase_voltase", ["e_phase_voltase", "e phase((%)voltase", "e phase(%)voltase", "e_phase"]),
     ("speed_mill", ["speed_mill", "speed/mill (m/min)2", "speed"]),
     ("hasil_uji_pipa", ["hasil_uji_pipa", "hasil uji pipa", "hasil_uji"]),
     ("impeder_waterflow", ["impeder_waterflow", "impeder waterflow", "waterflow"]),
@@ -343,22 +351,26 @@ def _fill_shared_context(rows: list[list[str]], col_indices: list[int]) -> None:
 def _normalize_joint_rows(raw_items: list) -> list[list[str]]:
     rows = [_row_from_item(it, _JOINT_KEYS) for it in (raw_items or [])]
     rows = [r for r in rows if any(c for c in r)]
-    _propagate_dittos(rows)
+    _propagate_dittos(rows, skip_cols={9, 10})
     for r in rows:
         r[0] = norm_machine(r[0])
         r[1] = norm_shift(r[1])
         r[2] = norm_date(r[2])
+        r[4] = norm_coil_pisau(r[4])
         r[5] = norm_decimal(r[5])
         r[6] = norm_decimal(r[6])
         r[7] = norm_decimal(r[7])
-    _fill_shared_context(rows, [0, 1, 2, 10])
+        r[9] = "TEMPEL"
+        r[10] = ""  # Sementara dikosongkan sampai kamus nama master terkumpul
+    _fill_shared_context(rows, [0, 1, 2])
     return rows
 
 
 def _normalize_mill_rows(raw_items: list) -> list[list[str]]:
     rows = [_row_from_item(it, _MILL_KEYS) for it in (raw_items or [])]
     rows = [r for r in rows if any(c for c in r)]
-    _propagate_dittos(rows, skip_cols={2})
+    _propagate_dittos(rows, skip_cols={2, 19})
+    # Wariskan header & pasangan (core, holder) SEBELUM split_case_core_holder agar IMP tidak terbuang premature
     _fill_shared_context(rows, [0, 1, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14])
     cur_pair = next(((r[9], r[10]) for r in rows if r[9] or r[10]), ("", ""))
     for r in rows:
@@ -369,7 +381,7 @@ def _normalize_mill_rows(raw_items: list) -> list[list[str]]:
     for r in rows:
         r[0] = norm_date_mill(r[0])
         r[1] = norm_shift(r[1])
-        r[2] = ""  # Kolom PA wajib dikosongkan
+        r[2] = ""  # Kolom PA sementara dikosongkan
         r[3] = norm_machine(r[3])
         r[8], r[9], r[10] = split_case_core_holder(r[8], r[9], r[10])
         r[11] = norm_number_only(r[11])
@@ -377,12 +389,13 @@ def _normalize_mill_rows(raw_items: list) -> list[list[str]]:
         for idx in (4, 5, 6, 12, 16, 17, 18, 21):
             r[idx] = norm_decimal(r[idx])
         r[15] = norm_time(r[15])
+        r[19] = "OK"
     return rows
 
 
 def _to_float(val: str) -> float | None:
     try:
-        return float(val)
+        return float(str(val).replace(",", "."))
     except Exception:
         return None
 
@@ -393,10 +406,21 @@ def _reconcile_cross_forms(
 ) -> list[str]:
     warnings: list[str] = []
 
+    for idx, jr in enumerate(joint_rows, start=1):
+        if jr[0] == "K3":
+            warnings.append(f"Joint Strip baris #{idx}: terdeteksi mesin K3 (503 sudah tidak beroperasi, periksa ulang).")
+        if jr[5]:
+            fv = _to_float(jr[5])
+            if fv is None:
+                warnings.append(f"Joint Strip baris #{idx}: tebal pisau '{jr[5]}' bukan angka valid.")
+            elif fv >= 10:
+                warnings.append(f"Joint Strip baris #{idx}: tebal pisau '{jr[5]}' >= 10 (periksa posisi koma desimal).")
+
     if joint_rows and mill_rows:
         for j_col, m_col in ((0, 3), (1, 1), (2, 0)):
             j_vals = {r[j_col] for r in joint_rows if r[j_col]}
             m_vals = {r[m_col] for r in mill_rows if r[m_col]}
+            # Jangan menimpa tanggal jointstrip (DD/MM/YYYY) dengan dd-mmm tanpa tahun
             if not j_vals and len(m_vals) == 1 and (j_col, m_col) != (2, 0):
                 only = next(iter(m_vals))
                 for r in joint_rows:
@@ -409,16 +433,22 @@ def _reconcile_cross_forms(
 
     mill_by_full: dict[tuple[str, str, str], list[list[str]]] = {}
     mill_by_ms: dict[tuple[str, str], list[list[str]]] = {}
+    mill_dates_by_ms: dict[tuple[str, str], set[str]] = {}
     for mr in mill_rows:
         mill_by_full.setdefault((mr[3], mr[1], mr[0]), []).append(mr)
         mill_by_ms.setdefault((mr[3], mr[1]), []).append(mr)
+        if mr[0]:
+            mill_dates_by_ms.setdefault((mr[3], mr[1]), set()).add(mr[0])
 
     for idx, jr in enumerate(joint_rows, start=1):
-        matches = (
-            mill_by_full.get((jr[0], jr[1], norm_date_mill(jr[2])))
-            or mill_by_ms.get((jr[0], jr[1]))
-            or []
-        )
+        jr_date_mill = norm_date_mill(jr[2])
+        matches = mill_by_full.get((jr[0], jr[1], jr_date_mill)) or []
+        if not matches:
+            ms_key = (jr[0], jr[1])
+            ms_dates = mill_dates_by_ms.get(ms_key, set())
+            # Hanya fallback tanpa tanggal jika tidak ada bentrok lintas tanggal di bundel yang sama
+            if not jr_date_mill or not ms_dates:
+                matches = mill_by_ms.get(ms_key) or []
         if not matches:
             continue
         mr = matches[0]

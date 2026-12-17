@@ -13,7 +13,13 @@ from .config import Settings
 from .prompts import page_prompt, whole_pdf_prompt
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
-log = logging.getLogger("uvicorn.error")
+log = logging.getLogger("uvicorn.error")  # tampil di tmux bersama log uvicorn
+
+GENERAL_SYSTEM = (
+    "Kamu adalah mesin OCR dokumen presisi tinggi. "
+    "Salin seluruh teks, angka, dan tabel persis seperti tertulis pada dokumen "
+    "(termasuk tulisan tangan) tanpa mengarang atau menebak nilai yang tidak terbaca."
+)
 
 
 class VisionError(Exception):
@@ -72,8 +78,10 @@ class Vision:
         payload = {
             "model": model,
             "temperature": 0,
+            "stream": False,
             "max_tokens": self.s.router_max_tokens,
             "messages": [
+                {"role": "system", "content": GENERAL_SYSTEM},
                 {
                     "role": "user",
                     "content": [
@@ -90,8 +98,8 @@ class Vision:
         self,
         jpegs: list[bytes],
         model: str,
+        system_prompt: str,
         user_text: str,
-        system_prompt: str = "",
         note=None,
     ) -> tuple[str, str]:
         """Kirim seluruh gambar halaman PDF serentak dalam satu permintaan untuk konteks lintas halaman."""
@@ -100,15 +108,15 @@ class Vision:
             b64 = base64.b64encode(jpeg).decode()
             user_content.append({"type": "text", "text": f"[Halaman {idx} dari {len(jpegs)}]"})
             user_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-        messages: list[dict] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": user_content})
         payload = {
             "model": model,
             "temperature": 0,
+            "stream": False,
             "max_tokens": self.s.router_max_tokens,
-            "messages": messages,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
         }
         try:
             return await self._complete(payload, note)
@@ -132,25 +140,28 @@ class Vision:
                 "Gunakan mode image_pages atau naikkan NATIVE_MAX_MB."
             )
         b64 = await asyncio.to_thread(lambda: base64.b64encode(pdf_path.read_bytes()).decode())
-        usr_msg = user_text if user_text is not None else whole_pdf_prompt()
-        messages: list[dict] = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({
-            "role": "user",
-            "content": [
-                {"type": "text", "text": usr_msg},
-                {
-                    "type": "file",
-                    "file": {"filename": "dokumen.pdf", "file_data": f"data:application/pdf;base64,{b64}"},
-                },
-            ],
-        })
+        sys_msg = system_prompt if system_prompt is not None else GENERAL_SYSTEM
+        usr_msg = user_text if user_text is not None else (
+            f"PDF ini memiliki {total} halaman.\n\n{whole_pdf_prompt()}"
+        )
         payload = {
             "model": model,
             "temperature": 0,
+            "stream": False,
             "max_tokens": self.s.router_max_tokens,
-            "messages": messages,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": usr_msg},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:application/pdf;base64,{b64}"},
+                        },
+                    ],
+                },
+            ],
         }
         del b64
         return await self._complete(payload, note)
@@ -158,7 +169,8 @@ class Vision:
     def _read_ok(self, r: httpx.Response, seconds: float) -> tuple[str, str]:
         """Baca balasan HTTP 200 (mendukung JSON biasa maupun SSE chat.completion.chunk)."""
         raw_text = r.text.strip()
-        if raw_text.startswith("data:"):
+        is_sse = "text/event-stream" in r.headers.get("content-type", "").lower() or raw_text.startswith("data:")
+        if is_sse:
             parts: list[str] = []
             reasoning_parts: list[str] = []
             finish = ""
@@ -174,6 +186,10 @@ class Vision:
                     chunk = json.loads(chunk_str)
                 except ValueError:
                     continue
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    msg = err.get("message") if isinstance(err, dict) else str(err)
+                    raise VisionError(f"9Router mengirim error di SSE: {str(msg)[:300]}")
                 if not model_name and chunk.get("model"):
                     model_name = str(chunk["model"])
                 choices = chunk.get("choices") or []
@@ -244,7 +260,7 @@ class Vision:
                     return self._read_ok(r, time.monotonic() - started)
                 if r.status_code in RETRY_STATUS:
                     last = f"HTTP {r.status_code}: {_api_message(r)}"
-                    ra = r.headers.get("retry-after", "")
+                    ra = r.headers.get("retry-after", "").strip()
                     retry_after = min(float(ra), 60) if ra.replace(".", "", 1).isdigit() else None
                 else:
                     hint = {
